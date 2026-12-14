@@ -53,7 +53,9 @@ Each hook is split into a pure `*.core.mjs`, tested with `node --test`, and a th
 - `quiet-gate`: wraps test and lint commands. A failure comes back in full; a long success shrinks to its summary lines and a log path, which saves context.
 - `format`: formats every edited file with Biome.
 
-## CI (`.github/workflows/`)
+## CI (`ci/`)
+
+The product's GitHub Actions workflows, Dependabot config and pull-request template, kept in `ci/` so they do not run here (this repo has no app to build).
 
 Every pull request must pass type checks, Biome, ESLint, migration consistency, the build, a dependency audit, the unit tests in three shards, the end-to-end tests on Postgres 16, a gitleaks scan of the full history and, for UI changes, visual regression against Storybook baselines.
 
