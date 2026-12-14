@@ -1,0 +1,61 @@
+name: Visual
+
+# Screenshots of every Storybook story (phone and desktop, light and dark) against committed
+# baselines. The `update-visuals` label on a pull request re-renders them instead. Kept out of ci.yml so it needs no Postgres and only runs when the UI can have changed.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - "app/**"
+      - ".storybook/**"
+      - "visual/**"
+      - "playwright.visual.config.ts"
+      - "package-lock.json"
+  workflow_dispatch:
+    inputs:
+      update:
+        description: "Re-render the baselines and upload them as an artifact"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: visual-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  visual:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CI: "true"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run build-storybook
+      - name: Compare with baselines
+        if: ${{ !(inputs.update || contains(github.event.pull_request.labels.*.name, 'update-visuals')) }}
+        run: npm run test:visual
+      - name: Re-render baselines
+        if: ${{ inputs.update || contains(github.event.pull_request.labels.*.name, 'update-visuals') }}
+        run: npm run test:visual -- --update-snapshots
+      - name: Upload baselines
+        if: ${{ inputs.update || contains(github.event.pull_request.labels.*.name, 'update-visuals') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: visual-baselines
+          path: visual/baselines
+      - name: Upload diffs
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: visual-diffs
+          path: test-results
+          retention-days: 7

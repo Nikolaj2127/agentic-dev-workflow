@@ -1,0 +1,116 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Dummy values so env parsing passes; nothing here connects anywhere.
+      ADAPTERS: fake
+      DATABASE_URL: postgres://ci:ci@localhost:5432/ci
+      SITE_ORIGIN: http://localhost:5173
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npx biome ci .
+      - run: npx eslint .
+      - run: npx drizzle-kit check
+      - run: npm run build
+      - run: npm audit --omit=dev --audit-level=high
+
+  # The unit suite is most of CI's wall time (PGlite boots a database per file), so it runs
+  # as three parallel shards; the other `check` steps finish in about a minute.
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    env:
+      ADAPTERS: fake
+      DATABASE_URL: postgres://ci:ci@localhost:5432/ci
+      SITE_ORIGIN: http://localhost:5173
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test -- --run --shard=${{ matrix.shard }}/3
+
+  secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # gitleaks lists the pull request's commits through the API, which needs this read scope.
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # Pinned by commit SHA (v2.3.9): a mutable tag on a third-party action could change
+      # what runs with repository access.
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  e2e:
+    runs-on: ubuntu-latest
+    # One worker runs the whole suite; the dock's slow-motion motion checks alone take
+    # about 13 minutes of it.
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: stellenwelt_e2e
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s
+          --health-retries 10
+    env:
+      CI: "true"
+      # playwright.config.ts defaults to this same URL; spelled out here for readers.
+      E2E_DATABASE_URL: postgres://postgres:postgres@localhost:5432/stellenwelt_e2e
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e -- --trace off
+      # The plan strip and pay prompt render only while paid publishing is on. That setting hides
+      # every unpaid seeded listing, so it runs as its own pass over the billing audit alone
+      # (the pass above skips those tests). ADAPTERS=fake keeps Stripe unreachable; the values are
+      # placeholders that only satisfy the env check, and BILLING_MODE stays "test", never "live".
+      - name: e2e billing audit (paid publishing on, fake Stripe)
+        env:
+          BILLING_MODE: test
+          STRIPE_SECRET_KEY: placeholder-not-a-key
+          STRIPE_WEBHOOK_SECRET: placeholder-not-a-secret
+          STRIPE_LISTING_PRICE_ID: placeholder-not-a-price
+        run: npm run test:e2e -- --trace off --grep "visual audit billing"
